@@ -1,0 +1,3 @@
+# Normaliza los finales de línea a LF en el repositorio y en la copia de trabajo,
+# independientemente de la configuración de Git de cada máquina (Windows, Linux o Docker).
+* text=auto eol=lf
