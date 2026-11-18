@@ -2,7 +2,7 @@ import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { inspect } from 'node:util';
 
-import { ApiKey, ConfigError, loadConfig } from '../src/config/index.js';
+import { ApiKey, ConfigError, loadConfig, MAX_DAEMON_ID_PREFIX_LENGTH } from '../src/config/index.js';
 
 // Clave de prueba con el formato que exige la API (no es una clave real).
 const KEY = 'test-key_0123456789abcdefghijklmnopqrstuv';
@@ -84,5 +84,22 @@ describe('loadConfig', () => {
       issues.map((issue) => issue.split(':')[0]),
       ['MONITOR_INTERVAL_MS', 'DAEMON_API_KEY', 'LOG_LEVEL'],
     );
+  });
+
+  test('DAEMON_ID como prefijo: límite de 57 caracteres para identificadores de dispositivo derivados', () => {
+    // Exactamente 57 chars: válido como prefijo (57 + '-cam-08' = 64 ≤ límite del contrato de la API).
+    const maxPrefix = 'a'.repeat(MAX_DAEMON_ID_PREFIX_LENGTH);
+    assert.equal(maxPrefix.length, 57);
+    assert.equal(loadConfig({ DAEMON_API_KEY: KEY, DAEMON_ID: maxPrefix }).daemonId, maxPrefix);
+
+    // 58 chars: pasa el patrón de caracteres pero excede el límite de prefijo.
+    const tooLong = 'a'.repeat(MAX_DAEMON_ID_PREFIX_LENGTH + 1);
+    const issues58 = issuesOf({ DAEMON_API_KEY: KEY, DAEMON_ID: tooLong });
+    assert.equal(issues58.length, 1, 'debe producir exactamente un error de configuración');
+    assert.match(issues58[0]!, /^DAEMON_ID:/, 'el error debe identificar la variable');
+
+    // 64 chars: dentro del patrón de la API pero supera el límite de prefijo del Daemon.
+    const issues64 = issuesOf({ DAEMON_API_KEY: KEY, DAEMON_ID: 'a'.repeat(64) });
+    assert.equal(issues64.length, 1);
   });
 });
