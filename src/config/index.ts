@@ -60,6 +60,11 @@ export const DAEMON_ID_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
 export const MIN_INTERVAL_MS = 1_000;
 export const MAX_INTERVAL_MS = 86_400_000;
 
+// DAEMON_ID actúa como prefijo de los diez daemonId de dispositivo derivados.
+// El sufijo más largo es '-cam-08' (7 caracteres), por lo que el prefijo no puede
+// superar los 57 caracteres para mantener los identificadores dentro de los 64 del contrato.
+export const MAX_DAEMON_ID_PREFIX_LENGTH = 57;
+
 // Reglas de DAEMON_API_KEY de followup-api (src/auth/daemon-api-key.ts).
 export const MIN_API_KEY_LENGTH = 32;
 export const MAX_API_KEY_LENGTH = 256;
@@ -89,7 +94,13 @@ function parseDaemonId(raw: string): ParseResult<string> {
   if (!DAEMON_ID_PATTERN.test(raw)) {
     return {
       ok: false,
-      reason: `debe tener entre 1 y 64 caracteres: letras sin tilde, dígitos, ".", "_" o "-"; se recibió ${JSON.stringify(raw)}`,
+      reason: `debe tener entre 1 y ${MAX_DAEMON_ID_PREFIX_LENGTH} caracteres: letras sin tilde, dígitos, ".", "_" o "-"; se recibió ${JSON.stringify(raw)}`,
+    };
+  }
+  if (raw.length > MAX_DAEMON_ID_PREFIX_LENGTH) {
+    return {
+      ok: false,
+      reason: `debe tener como máximo ${MAX_DAEMON_ID_PREFIX_LENGTH} caracteres para que los identificadores de dispositivo derivados no superen los 64 del contrato de la API; se recibió ${JSON.stringify(raw)}`,
     };
   }
   return { ok: true, value: raw };
