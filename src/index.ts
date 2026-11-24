@@ -1,5 +1,7 @@
 import { ConfigError, loadConfig, type DaemonConfig } from './config/index.js';
-import { generateSimulatedMetrics } from './monitors/simulatedMetrics.js';
+import { createDeviceRegistry } from './monitors/deviceRegistry.js';
+import { generateDeviceMetrics } from './monitors/simulatedMetrics.js';
+import { readScenarioConfig, ScenarioController } from './monitors/scenarioController.js';
 import { MonitoringLoop } from './services/monitoringLoop.js';
 import {
   buildServerReport,
@@ -16,8 +18,9 @@ const FORCED_EXIT_CODES: Partial<Record<NodeJS.Signals, number>> = {
   SIGTERM: 143,
 };
 
-function formatMetrics(metrics: SystemMetrics): string {
+function formatMetrics(deviceId: string, metrics: SystemMetrics): string {
   return [
+    deviceId,
     `CPU ${metrics.cpuUsagePercent.toFixed(1)} %`,
     `RAM ${metrics.memoryUsagePercent.toFixed(1)} %`,
     `Disco ${metrics.diskUsagePercent.toFixed(1)} %`,
@@ -38,23 +41,23 @@ function formatConfig(config: DaemonConfig): string {
   ].join(', ');
 }
 
-function logSendResult(log: Logger, measuredAt: string, result: SendResult): void {
+function logSendResult(log: Logger, deviceId: string, measuredAt: string, result: SendResult): void {
   switch (result.kind) {
     case 'accepted': {
       const latest = result.latest === false ? ' (no es la más reciente)' : '';
-      log.info(`Reporte enviado: HTTP ${result.status} ${result.outcome}, muestra ${measuredAt}${latest}`);
+      log.info(`${deviceId}: reporte enviado HTTP ${result.status} ${result.outcome}, muestra ${measuredAt}${latest}`);
       return;
     }
     case 'rejected': {
       const hint = result.status === 401 ? ' Revise que DAEMON_API_KEY coincida con la de la API.' : '';
       const detail = result.messages.length > 0 ? `: ${result.messages.join('; ')}` : '';
-      log.error(`Reporte rechazado por la API (HTTP ${result.status}), muestra ${measuredAt}${detail}.${hint}`);
+      log.error(`${deviceId}: reporte rechazado por la API (HTTP ${result.status}), muestra ${measuredAt}${detail}.${hint}`);
       return;
     }
     case 'unavailable': {
       const status = result.status === undefined ? '' : ` (HTTP ${result.status})`;
       log.warn(
-        `API no disponible${status}: ${result.reason}. La muestra ${measuredAt} no se reenvía; se intentará con la siguiente.`,
+        `${deviceId}: API no disponible${status}: ${result.reason}. La muestra ${measuredAt} no se reenvía; se intentará con la siguiente.`,
       );
       return;
     }
@@ -126,20 +129,46 @@ function main(): void {
     timeoutMs: Math.min(MAX_REQUEST_TIMEOUT_MS, config.monitorIntervalMs),
   });
 
+  const devices = createDeviceRegistry(config.daemonId);
+  log.debug(`Dispositivos: ${devices.map((d) => d.deviceId).join(', ')}`);
+
+  const scenarioConfig = readScenarioConfig();
+  if (scenarioConfig.highCpuDevices.size > 0)
+    log.info(`Escenario CPU elevada activo: ${[...scenarioConfig.highCpuDevices].join(', ')}`);
+  if (scenarioConfig.highRamDevices.size > 0)
+    log.info(`Escenario RAM elevada activo: ${[...scenarioConfig.highRamDevices].join(', ')}`);
+  if (scenarioConfig.disconnectedDevices.size > 0)
+    log.info(`Escenario desconectados activo: ${[...scenarioConfig.disconnectedDevices].join(', ')}`);
+  const controller = new ScenarioController(scenarioConfig);
+
   const loop = new MonitoringLoop({
     intervalMs: config.monitorIntervalMs,
     task: async () => {
-      const metrics = generateSimulatedMetrics();
-      monitoringLog.info(formatMetrics(metrics));
-      const report = buildServerReport(config.daemonId, config.monitorIntervalMs, metrics);
-      logSendResult(apiLog, metrics.timestamp, await sender.send(report));
+      const ticks = devices.map(async (device) => {
+        const scenario = controller.getScenario(device.deviceId);
+        if (!scenario.connected) {
+          monitoringLog.info(`[offline] ${device.deviceId}`);
+          return;
+        }
+        const metrics = generateDeviceMetrics(scenario.highCpu, scenario.highRam);
+        monitoringLog.info(formatMetrics(device.deviceId, metrics));
+        const report = buildServerReport(device.deviceId, config.monitorIntervalMs, metrics);
+        logSendResult(apiLog, device.deviceId, metrics.timestamp, await sender.send(report));
+      });
+      const results = await Promise.allSettled(ticks);
+      for (const result of results) {
+        if (result.status === 'rejected') {
+          monitoringLog.error('Error inesperado en tarea de dispositivo', result.reason);
+        }
+      }
     },
     onError: (error) => monitoringLog.error('Error en la tarea de monitoreo', error),
     onDiagnostic: (message) => monitoringLog.debug(message),
   });
   registerShutdownHandler(loop, log);
   log.info(
-    `Monitoreo simulado cada ${config.monitorIntervalMs} ms con envío a ${sender.url}. Presiona Ctrl+C para detener.`,
+    `Monitoreo simulado de ${devices.length} dispositivos cada ${config.monitorIntervalMs} ms` +
+      ` con envío a ${sender.url}. Presiona Ctrl+C para detener.`,
   );
   loop.start();
 }
