@@ -1,0 +1,11 @@
+// Solo verificación de tipos (npm run typecheck): src/ y tests/ con las mismas
+// opciones del build, sin emitir archivos. El build (tsconfig.json) sigue compilando solo src/.
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "noEmit": true
+  },
+  "include": ["src/**/*.ts", "tests/**/*.ts"],
+  "exclude": ["node_modules", "dist"]
+}

@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "description": "pc-01: CPU sube, se mantiene sobre 85 % y se recupera; cam-03: el disco crece hasta superar 90 % (sin anomalías automáticas)",
+  "seed": 12345,
+  "trends": [
+    { "device": "followup-local-01-pc-01", "metric": "cpu", "fromTick": 2, "toTick": 6, "fromValue": 40, "toValue": 80 },
+    { "device": "followup-local-01-pc-01", "metric": "cpu", "fromTick": 7, "toTick": 12, "fromValue": 92, "toValue": 92, "noise": 1.5 },
+    { "device": "followup-local-01-pc-01", "metric": "cpu", "fromTick": 13, "toTick": 17, "fromValue": 80, "toValue": 40 },
+    { "device": "followup-local-01-cam-03", "metric": "disk", "fromTick": 2, "toTick": 8, "fromValue": 60, "toValue": 95 },
+    { "device": "followup-local-01-cam-03", "metric": "disk", "fromTick": 9, "toTick": 20, "fromValue": 95, "toValue": 95, "noise": 1 }
+  ],
+  "anomalies": { "rate": 0 }
+}

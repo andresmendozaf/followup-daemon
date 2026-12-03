@@ -8,7 +8,15 @@
     "dev": "tsx watch --env-file-if-exists=.env src/index.ts",
     "build": "tsc",
     "start": "node --env-file-if-exists=.env dist/index.js",
-    "test": "tsx --test \"tests/**/*.test.ts\""
+    "test": "tsx --test \"tests/**/*.test.ts\"",
+    "typecheck": "tsc -p tsconfig.test.json",
+    "demo:repro": "npm run build && node scripts/repro-demo.mjs",
+    "demo:integration": "npm run build && node scripts/integration-demo.mjs",
+    "demo:trends": "npm run build && node scripts/trends-demo.mjs",
+    "demo:anomalies": "npm run build && node scripts/anomalies-demo.mjs",
+    "demo:soak": "npm run build && node scripts/anomalies-demo.mjs --ticks 100 --runs 1",
+    "stats:anomalies": "npm run build && node scripts/anomaly-stats.mjs",
+    "check:scripts": "node scripts/check-scripts.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.6",
