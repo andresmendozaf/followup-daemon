@@ -3,16 +3,21 @@ import assert from 'node:assert/strict';
 
 import { ApiKey } from '../src/config/index.js';
 import { createDeviceRegistry } from '../src/monitors/deviceRegistry.js';
-import { generateDeviceMetrics } from '../src/monitors/simulatedMetrics.js';
 import { ScenarioController } from '../src/monitors/scenarioController.js';
 import type { SimulatedDevice } from '../src/types/device.js';
-import { buildServerReport, ReportSender } from '../src/services/reportSender.js';
+import { ReportSender } from '../src/services/reportSender.js';
+import { createSimulationTick } from '../src/services/simulationTick.js';
+import type { SystemMetrics } from '../src/types/metrics.js';
+import { resolveSimulationSeed } from '../src/utils/seededRandom.js';
 
 const PREFIX = 'tick-test';
 const KEY = new ApiKey('test-key_0123456789abcdefghijklmnopqrstuv');
 const INTERVAL_MS = 30_000;
 
-/** Réplica de la tarea del loop principal para pruebas de integración. */
+/**
+ * Resultado de un tick ejecutado con el código de producción (createSimulationTick, el mismo
+ * que usa src/index.ts) y un ReportSender real con fetch simulado.
+ */
 interface TickResult {
   /** Dispositivos cuyo envío fue aceptado (HTTP 201/200). */
   sentDeviceIds: string[];
@@ -24,42 +29,51 @@ interface TickResult {
   cpuByDevice: Map<string, number>;
   /** RAM del reporte enviado, indexado por deviceId. */
   ramByDevice: Map<string, number>;
+  /** Métricas generadas (enviadas o no), indexadas por deviceId. */
+  metricsByDevice: Map<string, SystemMetrics>;
+}
+
+/** Semilla y tick para generar métricas reproducibles, como en el Daemon. */
+interface SeededTick {
+  seed: number;
+  tick: number;
 }
 
 async function runTick(
   devices: SimulatedDevice[],
   controller: ScenarioController,
   fetchImpl: typeof fetch,
+  seeded?: SeededTick,
 ): Promise<TickResult> {
   const sentDeviceIds: string[] = [];
   const skippedDeviceIds: string[] = [];
   const unavailableDeviceIds: string[] = [];
   const cpuByDevice = new Map<string, number>();
   const ramByDevice = new Map<string, number>();
+  const metricsByDevice = new Map<string, SystemMetrics>();
 
   const sender = new ReportSender({ apiBaseUrl: 'http://127.0.0.1:3001', apiKey: KEY, timeoutMs: 1000, fetch: fetchImpl });
+  // Sin semilla explícita se usa una aleatoria, como hace el Daemon cuando no se configura.
+  const seed = seeded?.seed ?? resolveSimulationSeed(undefined).seed;
+  const runTickTask = createSimulationTick({ devices, scenarios: controller, seed, intervalMs: INTERVAL_MS, sender });
 
-  await Promise.allSettled(
-    devices.map(async (device) => {
-      const scenario = controller.getScenario(device.deviceId);
-      if (!scenario.connected) {
-        skippedDeviceIds.push(device.deviceId);
-        return;
-      }
-      const metrics = generateDeviceMetrics(scenario.highCpu, scenario.highRam);
-      const report = buildServerReport(device.deviceId, INTERVAL_MS, metrics);
-      const result = await sender.send(report);
-      if (result.kind === 'accepted') {
+  const outcome = await runTickTask(seeded?.tick ?? 1);
+  for (const device of outcome.devices) {
+    if (device.status === 'offline') {
+      skippedDeviceIds.push(device.deviceId);
+    } else if (device.status === 'sent') {
+      metricsByDevice.set(device.deviceId, device.metrics);
+      if (device.result.kind === 'accepted') {
         sentDeviceIds.push(device.deviceId);
-        cpuByDevice.set(device.deviceId, metrics.cpuUsagePercent);
-        ramByDevice.set(device.deviceId, metrics.memoryUsagePercent);
+        cpuByDevice.set(device.deviceId, device.metrics.cpuUsagePercent);
+        ramByDevice.set(device.deviceId, device.metrics.memoryUsagePercent);
       } else {
         unavailableDeviceIds.push(device.deviceId);
       }
-    }),
-  );
+    }
+  }
 
-  return { sentDeviceIds, skippedDeviceIds, unavailableDeviceIds, cpuByDevice, ramByDevice };
+  return { sentDeviceIds, skippedDeviceIds, unavailableDeviceIds, cpuByDevice, ramByDevice, metricsByDevice };
 }
 
 /** fetch que responde 201 para cualquier petición. */
@@ -258,5 +272,104 @@ describe('tarea de monitoreo multi-dispositivo', () => {
     assert.equal(skippedDeviceIds.length, 1);
     assert.ok((cpuByDevice.get(highCpuId) ?? 0) >= 85, 'highCpuId debe tener CPU ≥ 85%');
     assert.ok((ramByDevice.get(highRamId) ?? 0) >= 85, 'highRamId debe tener RAM ≥ 85%');
+  });
+});
+
+// Valores reproducibles (sin timestamp) de los dispositivos que generaron métricas en un tick.
+function reproducibleValues(result: TickResult): Map<string, [number, number, number]> {
+  return new Map(
+    [...result.metricsByDevice].map(([id, m]) => [id, [m.cpuUsagePercent, m.memoryUsagePercent, m.diskUsagePercent]]),
+  );
+}
+
+/** fetch que responde 201 y guarda el cuerpo de cada petición. */
+function recordingFetch(bodies: unknown[]): typeof fetch {
+  return async (_url, init) => {
+    bodies.push(JSON.parse(String(init?.body)));
+    return new Response(JSON.stringify({ latest: true }), { status: 201 });
+  };
+}
+
+describe('tarea de monitoreo multi-dispositivo con semilla', () => {
+  const SEED = 2026;
+
+  test('dos ejecuciones con la misma semilla generan los mismos valores en cada tick', async () => {
+    const devices = createDeviceRegistry(PREFIX);
+    for (let tick = 1; tick <= 5; tick++) {
+      const first = await runTick(devices, noScenario, okFetch(), { seed: SEED, tick });
+      const second = await runTick(devices, noScenario, okFetch(), { seed: SEED, tick });
+      assert.equal(first.metricsByDevice.size, 10);
+      assert.deepEqual(reproducibleValues(second), reproducibleValues(first), `tick ${tick}`);
+    }
+  });
+
+  test('una semilla distinta genera valores distintos', async () => {
+    const devices = createDeviceRegistry(PREFIX);
+    const a = await runTick(devices, noScenario, okFetch(), { seed: SEED, tick: 1 });
+    const b = await runTick(devices, noScenario, okFetch(), { seed: SEED + 1, tick: 1 });
+    assert.notDeepEqual(reproducibleValues(b), reproducibleValues(a));
+  });
+
+  test('con un dispositivo desconectado o con fallo de red, los otros 9 generan los mismos valores', async () => {
+    const devices = createDeviceRegistry(PREFIX);
+    const targetId = devices[8].deviceId; // cam-07
+    const ctrlOff = new ScenarioController({
+      highCpuDevices: new Set(),
+      highRamDevices: new Set(),
+      disconnectedDevices: new Set([targetId]),
+    });
+
+    for (let tick = 1; tick <= 5; tick++) {
+      const full = reproducibleValues(await runTick(devices, noScenario, okFetch(), { seed: SEED, tick }));
+      const disconnected = reproducibleValues(await runTick(devices, ctrlOff, okFetch(), { seed: SEED, tick }));
+      const failing = reproducibleValues(await runTick(devices, noScenario, failForDevice(targetId), { seed: SEED, tick }));
+
+      assert.ok(!disconnected.has(targetId), 'el dispositivo desconectado no genera métricas');
+      full.delete(targetId);
+      failing.delete(targetId);
+      assert.deepEqual(disconnected, full, `tick ${tick}: desconexión de cam-07`);
+      assert.deepEqual(failing, full, `tick ${tick}: fallo de red de cam-07`);
+    }
+  });
+
+  test('con semilla, el payload conserva el contrato ServerReport v1 y timestamps reales', async () => {
+    const devices = createDeviceRegistry(PREFIX);
+    const bodies: unknown[] = [];
+    const before = Date.now();
+    await runTick(devices, noScenario, recordingFetch(bodies), { seed: SEED, tick: 1 });
+    const after = Date.now();
+
+    assert.equal(bodies.length, 10);
+    for (const body of bodies) {
+      const report = body as Record<string, unknown>;
+      assert.deepEqual(Object.keys(report).sort(), ['daemonId', 'intervalMs', 'resources', 'schemaVersion', 'sentAt']);
+      assert.equal(report['schemaVersion'], 1);
+      assert.equal(report['intervalMs'], INTERVAL_MS);
+      const resources = report['resources'] as Record<string, unknown>;
+      assert.deepEqual(Object.keys(resources).sort(), [
+        'cpuUsagePercent',
+        'diskUsagePercent',
+        'memoryUsagePercent',
+        'timestamp',
+      ]);
+      const timestamp = Date.parse(String(resources['timestamp']));
+      assert.ok(timestamp >= before && timestamp <= after, 'el timestamp es la hora real de la muestra');
+      assert.ok(Date.parse(String(report['sentAt'])) >= timestamp, 'sentAt nunca es anterior a timestamp');
+    }
+  });
+
+  test('los escenarios de alta carga siguen aplicándose con semilla', async () => {
+    const devices = createDeviceRegistry(PREFIX);
+    const targetId = devices[0].deviceId;
+    const ctrl = new ScenarioController({
+      highCpuDevices: new Set([targetId]),
+      highRamDevices: new Set([targetId]),
+      disconnectedDevices: new Set(),
+    });
+    for (let tick = 1; tick <= 20; tick++) {
+      const { cpuByDevice, ramByDevice } = await runTick(devices, ctrl, okFetch(), { seed: SEED, tick });
+      assert.ok(cpuByDevice.get(targetId)! >= 85, `tick ${tick}: CPU`);
+      assert.ok(ramByDevice.get(targetId)! >= 85, `tick ${tick}: RAM`);
+    }
   });
 });

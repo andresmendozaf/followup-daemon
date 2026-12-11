@@ -317,3 +317,154 @@ describe('MonitoringLoop', () => {
     ]);
   });
 });
+
+describe('MonitoringLoop: contador de ticks', () => {
+  beforeEach(() => {
+    mock.timers.enable({ apis: ['setTimeout'] });
+  });
+
+  afterEach(() => {
+    mock.timers.reset();
+  });
+
+  test('vale 0 antes de iniciar; la tarea recibe 1, 2, 3… y el getter coincide', async () => {
+    const received: number[] = [];
+    const observed: number[] = [];
+    const loop = new MonitoringLoop({
+      intervalMs: INTERVAL_MS,
+      task: (tick) => {
+        received.push(tick);
+        observed.push(loop.tick);
+      },
+    });
+    assert.equal(loop.tick, 0);
+
+    loop.start();
+    assert.equal(loop.tick, 1, 'la ejecución inmediata es el tick 1');
+    await flush();
+    for (let i = 0; i < 4; i++) await tick(INTERVAL_MS);
+
+    assert.deepEqual(received, [1, 2, 3, 4, 5]);
+    assert.deepEqual(observed, received);
+    await loop.stop();
+  });
+
+  test('avanza aunque la tarea falle: ningún número se repite', async () => {
+    const received: number[] = [];
+    const loop = new MonitoringLoop({
+      intervalMs: INTERVAL_MS,
+      task: async (tick) => {
+        received.push(tick);
+        if (tick === 1) throw new Error('fallo síncrono');
+        if (tick === 2) await Promise.reject(new Error('fallo asíncrono'));
+      },
+      onError: () => {},
+    });
+
+    loop.start();
+    await flush();
+    await tick(INTERVAL_MS);
+    await tick(INTERVAL_MS);
+
+    assert.deepEqual(received, [1, 2, 3]);
+    await loop.stop();
+  });
+
+  test('stop() lo congela y un nuevo start() vuelve a empezar en 1', async () => {
+    const received: number[] = [];
+    const loop = new MonitoringLoop({ intervalMs: INTERVAL_MS, task: (tick) => void received.push(tick) });
+
+    loop.start();
+    await flush();
+    await tick(INTERVAL_MS);
+    await tick(INTERVAL_MS);
+    await loop.stop();
+    assert.equal(loop.tick, 3);
+
+    await tick(INTERVAL_MS * 10);
+    assert.equal(loop.tick, 3, 'detenido, el contador no avanza');
+
+    loop.start();
+    assert.equal(loop.tick, 1);
+    await flush();
+    await tick(INTERVAL_MS);
+    assert.deepEqual(received, [1, 2, 3, 1, 2]);
+    await loop.stop();
+  });
+
+  test('detener y reiniciar con una tarea pendiente: sin ejecuciones superpuestas ni temporizadores duplicados', async () => {
+    const received: number[] = [];
+    let active = 0;
+    let maxActive = 0;
+    const pending = deferred();
+    let blockFirst = true;
+
+    const loop = new MonitoringLoop({
+      intervalMs: INTERVAL_MS,
+      task: async (tick) => {
+        received.push(tick);
+        active++;
+        maxActive = Math.max(maxActive, active);
+        if (blockFirst) {
+          blockFirst = false;
+          await pending.promise;
+        }
+        active--;
+      },
+    });
+
+    loop.start();
+    const stopping = loop.stop();
+    assert.equal(loop.state, 'stopping');
+    assert.throws(() => loop.start(), /no puede iniciarse/, 'no se reinicia mientras la tarea sigue en curso');
+
+    // Mientras la tarea está pendiente no se programa nada, aunque pase mucho tiempo.
+    await tick(INTERVAL_MS * 10);
+    assert.deepEqual(received, [1]);
+
+    // Reinicio encadenado al término de stop(), como haría un supervisor.
+    const restarted = stopping.then(() => loop.start());
+    pending.resolve();
+    await restarted;
+    assert.equal(loop.state, 'running');
+    assert.deepEqual(received, [1, 1], 'el reinicio empieza en el tick 1');
+
+    // Exactamente una ejecución por intervalo: un temporizador duplicado produciría dos.
+    await flush();
+    await tick(INTERVAL_MS - 1);
+    assert.equal(received.length, 2, 'no debe ejecutarse antes del intervalo');
+    for (let expected = 2; expected <= 6; expected++) {
+      await tick(1);
+      assert.deepEqual(received.slice(1), range(1, expected));
+      await tick(INTERVAL_MS - 1);
+    }
+    assert.equal(maxActive, 1, 'nunca hay dos tareas simultáneas');
+    await loop.stop();
+  });
+
+  test('detener con el temporizador pendiente y reiniciar de inmediato no deja el temporizador anterior', async () => {
+    const received: number[] = [];
+    const loop = new MonitoringLoop({ intervalMs: INTERVAL_MS, task: (tick) => void received.push(tick) });
+
+    loop.start();
+    await flush();
+    await tick(INTERVAL_MS / 2);
+    await loop.stop();
+    loop.start();
+    await flush();
+    assert.deepEqual(received, [1, 1]);
+
+    // El temporizador anterior habría vencido en INTERVAL_MS / 2: no debe ejecutarse nada.
+    await tick(INTERVAL_MS / 2);
+    assert.equal(received.length, 2);
+    await tick(INTERVAL_MS / 2);
+    assert.deepEqual(received, [1, 1, 2]);
+    for (let n = 0; n < 5; n++) await tick(INTERVAL_MS);
+    assert.deepEqual(received, [1, 1, 2, 3, 4, 5, 6, 7]);
+    await loop.stop();
+  });
+});
+
+function range(from: number, to: number): number[] {
+  return Array.from({ length: to - from + 1 }, (_, index) => from + index);
+}
