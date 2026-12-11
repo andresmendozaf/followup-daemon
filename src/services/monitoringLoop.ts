@@ -1,6 +1,10 @@
 import { MAX_TIMEOUT_MS } from '../utils/timers.js';
 
-export type MonitoringTask = () => void | Promise<void>;
+/**
+ * Tarea periódica. Recibe el número de tick de la ejecución: 1 en la primera
+ * después de start(), 2 en la siguiente, etc. Una tarea sin parámetros también es válida.
+ */
+export type MonitoringTask = (tick: number) => void | Promise<void>;
 
 export interface MonitoringLoopOptions {
   /** Pausa entre el término de una ejecución y el inicio de la siguiente, en milisegundos. */
@@ -42,6 +46,12 @@ function reportOnErrorFailure(handlerError: unknown, taskError: unknown): void {
  *   nunca hay dos ejecuciones simultáneas.
  * - stop() cancela el temporizador pendiente y espera a que termine la tarea en curso.
  *   La tarea puede llamar a stop(), pero no debe esperarlo: estaría esperando su propio término.
+ *
+ * Contador de ticks:
+ * - Vale 0 antes del primer start(). Cada start() lo reinicia y su ejecución inmediata es el tick 1.
+ * - Aumenta en 1 justo antes de cada ejecución, aunque la tarea falle: un número nunca se repite.
+ * - stop() lo congela en el último tick ejecutado. No se persiste: un nuevo proceso empieza en 1.
+ * - Un tick es una ejecución, no una unidad de tiempo: cada una se programa al terminar la anterior.
  */
 export class MonitoringLoop {
   readonly #intervalMs: number;
@@ -50,6 +60,7 @@ export class MonitoringLoop {
   readonly #onDiagnostic: (message: string) => void;
 
   #state: LoopState = 'idle';
+  #tick = 0;
   #timer: ReturnType<typeof setTimeout> | undefined;
   #currentRun: Promise<void> = Promise.resolve();
   #stopping: Promise<void> | undefined;
@@ -70,11 +81,17 @@ export class MonitoringLoop {
     return this.#state;
   }
 
+  /** Número del último tick iniciado; 0 si el ciclo nunca se ha iniciado. */
+  get tick(): number {
+    return this.#tick;
+  }
+
   start(): void {
     if (this.#state !== 'idle') {
       throw new Error(`El ciclo de monitoreo no puede iniciarse: su estado actual es "${this.#state}".`);
     }
     this.#state = 'running';
+    this.#tick = 0;
     this.#onDiagnostic(`Ciclo iniciado con intervalo de ${this.#intervalMs} ms.`);
     this.#run();
   }
@@ -113,8 +130,10 @@ export class MonitoringLoop {
   }
 
   async #execute(): Promise<void> {
+    // Se incrementa de forma síncrona, antes de invocar la tarea: start() deja el tick en 1 al retornar.
+    const tick = ++this.#tick;
     try {
-      await this.#task();
+      await this.#task(tick);
     } catch (error) {
       this.#reportError(error);
     }

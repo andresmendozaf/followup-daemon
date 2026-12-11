@@ -1,6 +1,7 @@
 import { inspect } from 'node:util';
 
 import { LOG_LEVELS, type LogLevel } from '../utils/logger.js';
+import { MAX_SEED } from '../utils/seededRandom.js';
 
 /**
  * Clave compartida con la API (DAEMON_API_KEY). El valor solo se obtiene con reveal();
@@ -38,6 +39,18 @@ export interface DaemonConfig {
   readonly apiKey: ApiKey;
   readonly simulationMode: boolean;
   readonly logLevel: LogLevel;
+  /** SIMULATION_SEED: semilla de las métricas simuladas; undefined si no está definida. */
+  readonly simulationSeed: number | undefined;
+  /**
+   * SCENARIO_FILE: ruta (tal como se configuró) del archivo de escenarios; undefined si no está
+   * definida. Su contenido se valida después, con los dispositivos ya creados (loadScenarioFile).
+   */
+  readonly scenarioFile: string | undefined;
+  /**
+   * ANOMALY_RATE: tasa de anomalías automáticas (0 a 1); undefined si no está definida. Tiene
+   * prioridad sobre "anomalies.rate" de SCENARIO_FILE; sin ninguna de las dos se usa 0,20.
+   */
+  readonly anomalyRate: number | undefined;
 }
 
 export class ConfigError extends Error {
@@ -89,6 +102,14 @@ type VariableName =
   | 'DAEMON_API_KEY'
   | 'SIMULATION_MODE'
   | 'LOG_LEVEL';
+
+// Variables opcionales: sin valor predeterminado; si no están definidas, el campo queda undefined.
+type OptionalVariableName = 'SIMULATION_SEED' | 'SCENARIO_FILE' | 'ANOMALY_RATE';
+
+// Cualquier texto no vacío es una ruta candidata; si el archivo existe y es válido se comprueba al leerlo.
+function parsePath(raw: string): ParseResult<string> {
+  return { ok: true, value: raw };
+}
 
 function parseDaemonId(raw: string): ParseResult<string> {
   if (!DAEMON_ID_PATTERN.test(raw)) {
@@ -177,6 +198,30 @@ function parseLogLevel(raw: string): ParseResult<LogLevel> {
   };
 }
 
+// Entero sin signo de 32 bits. Se admiten ceros a la izquierda ("007" equivale a 7).
+function parseSeed(raw: string): ParseResult<number> {
+  const value = Number(raw);
+  if (!/^\d+$/.test(raw) || value > MAX_SEED) {
+    return {
+      ok: false,
+      reason: `debe ser un entero entre 0 y ${MAX_SEED}; se recibió ${JSON.stringify(raw)}`,
+    };
+  }
+  return { ok: true, value };
+}
+
+// Proporción entre 0 y 1 escrita con punto decimal: "0", "0.2", "0.25", "1". Sin coma decimal,
+// signos, exponentes ni porcentajes, para que no haya interpretaciones ambiguas.
+function parseRate(raw: string): ParseResult<number> {
+  if (!/^(0(\.\d{1,6})?|1(\.0{1,6})?)$/.test(raw)) {
+    return {
+      ok: false,
+      reason: `debe ser un número entre 0 y 1 con punto decimal y hasta 6 decimales (por ejemplo 0.2; 0 desactiva las anomalías automáticas); se recibió ${JSON.stringify(raw)}`,
+    };
+  }
+  return { ok: true, value: Number(raw) };
+}
+
 /**
  * Lee y valida la configuración del Daemon.
  * Los valores predeterminados se aplican solo cuando la variable no está definida;
@@ -206,6 +251,26 @@ export function loadConfig(env: Env = process.env): DaemonConfig {
     return result.value;
   }
 
+  // Igual que read(), pero una variable no definida no es un error: devuelve undefined.
+  // Definida y vacía sí es un error, como en las demás variables.
+  function readOptional<T>(name: OptionalVariableName, parse: (raw: string) => ParseResult<T>): T | undefined {
+    const value = env[name];
+    if (value === undefined) {
+      return undefined;
+    }
+    const raw = value.trim();
+    if (raw === '') {
+      issues.push(`${name}: está definida pero vacía`);
+      return undefined;
+    }
+    const result = parse(raw);
+    if (!result.ok) {
+      issues.push(`${name}: ${result.reason}`);
+      return undefined;
+    }
+    return result.value;
+  }
+
   const config: DaemonConfig = {
     daemonId: read('DAEMON_ID', parseDaemonId),
     monitorIntervalMs: read('MONITOR_INTERVAL_MS', parseIntervalMs),
@@ -213,6 +278,9 @@ export function loadConfig(env: Env = process.env): DaemonConfig {
     apiKey: read('DAEMON_API_KEY', parseApiKey),
     simulationMode: read('SIMULATION_MODE', parseBoolean),
     logLevel: read('LOG_LEVEL', parseLogLevel),
+    simulationSeed: readOptional('SIMULATION_SEED', parseSeed),
+    scenarioFile: readOptional('SCENARIO_FILE', parsePath),
+    anomalyRate: readOptional('ANOMALY_RATE', parseRate),
   };
 
   if (issues.length > 0) {

@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "description": "cam-07 se desconecta en los ticks 5 a 10 y se recupera sola en el tick 11 (sin anomalías automáticas)",
+  "seed": 12345,
+  "disconnections": [
+    { "device": "followup-local-01-cam-07", "fromTick": 5, "toTick": 10 }
+  ],
+  "anomalies": { "rate": 0 }
+}

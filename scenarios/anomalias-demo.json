@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "description": "EA3-D5: anomalías automáticas (tasa 0,20), tendencia de CPU en pc-01 y desconexión de cam-07 en los ticks 12–19. Con SCENARIO_HIGH_CPU_DEVICES=followup-local-01-cam-02 se agrega una anomalía forzada.",
+  "seed": 12345,
+  "disconnections": [
+    { "device": "followup-local-01-cam-07", "fromTick": 12, "toTick": 19 }
+  ],
+  "trends": [
+    { "device": "followup-local-01-pc-01", "metric": "cpu", "fromTick": 2, "toTick": 6, "fromValue": 40, "toValue": 80 },
+    { "device": "followup-local-01-pc-01", "metric": "cpu", "fromTick": 7, "toTick": 12, "fromValue": 92, "toValue": 92, "noise": 1.5 },
+    { "device": "followup-local-01-pc-01", "metric": "cpu", "fromTick": 13, "toTick": 17, "fromValue": 80, "toValue": 40 }
+  ],
+  "anomalies": {
+    "rate": 0.2,
+    "thresholds": { "cpu": 85, "memory": 85, "disk": 90 },
+    "openAfter": 5,
+    "resolveAfter": 3,
+    "episodeTicks": 6,
+    "recoveryTicks": 4,
+    "rampTicks": 0
+  }
+}
