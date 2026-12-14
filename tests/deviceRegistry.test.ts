@@ -134,7 +134,8 @@ describe('createDeviceRegistry', () => {
   test('los computadores aparecen antes que las cámaras en el registro', () => {
     const devices = createDeviceRegistry(PREFIX);
     const firstCamera = devices.findIndex((d) => d.deviceType === 'ip-camera');
-    const lastComputer = devices.findLastIndex((d) => d.deviceType === 'computer');
+    // lastIndexOf sobre los tipos (ES2015) en lugar de findLastIndex, que exige la librería ES2023.
+    const lastComputer = devices.map((d) => d.deviceType).lastIndexOf('computer');
     assert.ok(lastComputer < firstCamera, 'Los computadores deben preceder a todas las cámaras');
   });
 });

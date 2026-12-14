@@ -104,3 +104,61 @@ describe('generateDeviceMetrics', () => {
     }
   });
 });
+
+// Fuente que devuelve los valores indicados en orden y falla si se le piden más.
+function sequence(...values: number[]): () => number {
+  let index = 0;
+  return () => {
+    assert.ok(index < values.length, 'se consumieron más valores aleatorios de los esperados');
+    return values[index++]!;
+  };
+}
+
+describe('generateDeviceMetrics con fuente aleatoria inyectada', () => {
+  test('las fórmulas no cambian: 0 → 0,0 · 0,5 → 50,0 · 0,9999 → 100,0', () => {
+    assert.deepEqual(pick(generateDeviceMetrics(false, false, sequence(0, 0.5, 0.9999))), [0, 50, 100]);
+    assert.deepEqual(pick(generateDeviceMetrics(false, false, sequence(0.1234, 0.5678, 0.0001))), [12.3, 56.8, 0]);
+  });
+
+  test('carga forzada: 0 → 85,0 · 0,5 → 92,5 · 0,9999 → 100,0', () => {
+    assert.deepEqual(pick(generateDeviceMetrics(true, true, sequence(0, 0.5, 0.3))), [85, 92.5, 30]);
+    assert.deepEqual(pick(generateDeviceMetrics(true, false, sequence(0.9999, 0.5, 0.3))), [100, 50, 30]);
+  });
+
+  test('consume exactamente un valor por métrica en el orden CPU, RAM y disco', () => {
+    for (const [highCpu, highRam] of [[false, false], [true, false], [false, true], [true, true]] as const) {
+      let calls = 0;
+      generateDeviceMetrics(highCpu, highRam, () => {
+        calls++;
+        return 0.5;
+      });
+      assert.equal(calls, 3, `highCpu=${highCpu}, highRam=${highRam}`);
+    }
+    // El disco usa siempre el tercer valor: 0,7 → 70,0.
+    assert.equal(generateDeviceMetrics(false, false, sequence(0.1, 0.2, 0.7)).diskUsagePercent, 70);
+  });
+
+  test('activar la carga forzada en una métrica no desplaza los valores de las otras', () => {
+    const values = [0.42, 0.37, 0.61] as const;
+    const normal = generateDeviceMetrics(false, false, sequence(...values));
+    const highCpu = generateDeviceMetrics(true, false, sequence(...values));
+    const highRam = generateDeviceMetrics(false, true, sequence(...values));
+    assert.equal(highCpu.memoryUsagePercent, normal.memoryUsagePercent);
+    assert.equal(highCpu.diskUsagePercent, normal.diskUsagePercent);
+    assert.equal(highRam.cpuUsagePercent, normal.cpuUsagePercent);
+    assert.equal(highRam.diskUsagePercent, normal.diskUsagePercent);
+  });
+
+  test('con fuente inyectada el timestamp sigue siendo la hora real', () => {
+    const before = Date.now();
+    const m = generateDeviceMetrics(false, false, sequence(0.1, 0.2, 0.3));
+    const after = Date.now();
+    assert.match(m.timestamp, ISO_UTC_PATTERN);
+    const parsed = Date.parse(m.timestamp);
+    assert.ok(parsed >= before && parsed <= after);
+  });
+});
+
+function pick(m: { cpuUsagePercent: number; memoryUsagePercent: number; diskUsagePercent: number }): number[] {
+  return [m.cpuUsagePercent, m.memoryUsagePercent, m.diskUsagePercent];
+}

@@ -86,6 +86,42 @@ describe('loadConfig', () => {
     );
   });
 
+  test('SIMULATION_SEED es opcional: sin definir queda undefined', () => {
+    assert.equal(loadConfig({ DAEMON_API_KEY: KEY }).simulationSeed, undefined);
+  });
+
+  test('SIMULATION_SEED acepta enteros entre 0 y 4294967295', () => {
+    const cases: Array<[string, number]> = [
+      ['0', 0],
+      ['12345', 12345],
+      ['4294967295', 4294967295],
+      [' 42 ', 42],
+      ['007', 7],
+    ];
+    for (const [raw, expected] of cases) {
+      assert.equal(loadConfig({ DAEMON_API_KEY: KEY, SIMULATION_SEED: raw }).simulationSeed, expected, raw);
+    }
+  });
+
+  test('SIMULATION_SEED rechaza valores vacíos, negativos, decimales y fuera de rango', () => {
+    assert.deepEqual(issuesOf({ DAEMON_API_KEY: KEY, SIMULATION_SEED: '  ' }), [
+      'SIMULATION_SEED: está definida pero vacía',
+    ]);
+    for (const value of ['-1', '1.5', 'abc', '4294967296', '1e3', '0x10', '99999999999999999999']) {
+      const issues = issuesOf({ DAEMON_API_KEY: KEY, SIMULATION_SEED: value });
+      assert.equal(issues.length, 1, value);
+      assert.match(issues[0]!, /^SIMULATION_SEED: debe ser un entero entre 0 y 4294967295/, value);
+    }
+  });
+
+  test('un error en SIMULATION_SEED se informa junto con los demás', () => {
+    const issues = issuesOf({ MONITOR_INTERVAL_MS: '5', SIMULATION_SEED: '-1' });
+    assert.deepEqual(
+      issues.map((issue) => issue.split(':')[0]),
+      ['MONITOR_INTERVAL_MS', 'DAEMON_API_KEY', 'SIMULATION_SEED'],
+    );
+  });
+
   test('DAEMON_ID como prefijo: límite de 57 caracteres para identificadores de dispositivo derivados', () => {
     // Exactamente 57 chars: válido como prefijo (57 + '-cam-08' = 64 ≤ límite del contrato de la API).
     const maxPrefix = 'a'.repeat(MAX_DAEMON_ID_PREFIX_LENGTH);
