@@ -50,12 +50,12 @@ TypeScript, tsx y los tipos de Node.js se instalan como dependencias de desarrol
 ## Instalación
 
 ```bash
-npm install
+npm ci
 ```
 
 ## Configuración
 
-El Daemon se configura mediante variables de entorno. Para usar un archivo local, copia la plantilla y completa `DAEMON_API_KEY`:
+El Daemon se configura mediante variables de entorno. Para usar un archivo local, copia la plantilla. Trae una `DAEMON_API_KEY` de **demostración**, idéntica a la del `.env.example` de `followup-api`, válida solo para una instalación local de evaluación; en cualquier otro entorno, reemplázala en ambos componentes por una clave propia:
 
 ```bash
 cp .env.example .env              # Linux, macOS o Git Bash
@@ -627,7 +627,7 @@ Si algún archivo difiere o falta, la demostración se detiene y pide compilar l
 
 ## Guía de demostración académica
 
-Permite reproducir las **seis mejoras** sin editar código. Requiere `npm install` una vez. Para las demostraciones con la API real, `followup-api` debe estar compilada en `../followup-api`: se inicia aislada en memoria, sin PostgreSQL. Cada comando compila el Daemon, ejecuta la demostración, imprime las verificaciones y termina con código 0 si todas se cumplen.
+Permite reproducir las **seis mejoras** sin editar código. Requiere `npm ci` una vez. Para las demostraciones con la API real, `followup-api` debe estar compilada en `../followup-api`: se inicia aislada en memoria, sin PostgreSQL. Cada comando compila el Daemon, ejecuta la demostración, imprime las verificaciones y termina con código 0 si todas se cumplen.
 
 | # | Mejora | Comando | Qué observar |
 |---|---|---|---|
